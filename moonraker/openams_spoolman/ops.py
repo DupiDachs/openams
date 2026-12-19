@@ -65,7 +65,16 @@ FILAMENT_FIELDS = (("drying_temp", "Drying temperature", "integer"),
                    ("drying_time", "Drying time", "integer"),
                    ("variant", "Variant", "text"),
                    ("filament_code", "Filament code", "text"),
-                   ("orca_filament_id", "Orca filament ID", "text"))
+                   ("orca_filament_id", "Orca filament ID", "text"),
+                   ("pa_advance", "Pressure advance", "float"),
+                   ("pa_offset", "PA nonlinear offset", "float"),
+                   ("pa_velocity", "PA linearization velocity", "float"))
+# The filament extras that carry its pressure advance (C4 §7.2): the
+# linear value, and Kalico's nonlinear offset and linearization velocity,
+# sent as SET_PRESSURE_ADVANCE ADVANCE=, OFFSET= and VELOCITY=. Set by the
+# user; never written by the component.
+PA_FIELDS = (("pa_advance", "ADVANCE"), ("pa_offset", "OFFSET"),
+             ("pa_velocity", "VELOCITY"))
 # The filament extra naming the manufacturer's filament code (for example a
 # Bambu filament code such as "GFB60"), which a unit that stores a per-bay
 # filament setting is given (C4 §7.5). Set by the user; never written by the
@@ -867,6 +876,39 @@ def flow_k_of(spool):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return value
+
+
+def _pa_number(value):
+    """A usable pressure advance parameter, or None: a number, not a bool,
+    finite and not negative (Kalico refuses a negative one)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float("inf"), float("-inf")) or value < 0:
+        return None
+    return value
+
+
+def pa_params(spool):
+    """The SET_PRESSURE_ADVANCE parameters for a spool (C4 §7.2), in order,
+    as ``[(name, value), ...]``; empty when there is nothing to apply.
+
+    ADVANCE is the spool's ``flow_k`` when it has one, else its filament's
+    ``pa_advance``. OFFSET and VELOCITY are the filament's ``pa_offset`` and
+    ``pa_velocity``, each only when set: a printer without Kalico's
+    nonlinear models takes ADVANCE alone.
+    """
+    spool = spool or {}
+    extra = (spool.get("filament") or {}).get("extra") or {}
+    params = []
+    for key, name in PA_FIELDS:
+        value = _pa_number(decode_extra(extra.get(key)))
+        if name == "ADVANCE":
+            own = _pa_number(flow_k_of(spool))
+            if own is not None:
+                value = own
+        if value is not None:
+            params.append((name, value))
+    return params
 
 
 def spool_summary(spool):

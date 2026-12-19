@@ -4,8 +4,9 @@
 # host's lane status (C2) and keeps Moonraker's active spool on the bay the
 # followed lane is loaded from, by calling ``set_active_spool`` in process. With
 # ``settings.apply_pa_on_load`` it also runs ``SET_PRESSURE_ADVANCE`` from the
-# linked spool's ``flow_k`` extra when a lane loads, or runout-reloads onto
-# another bay. It never stores the link (the host owns it, C4 §1) and never
+# linked spool's ``flow_k`` extra, or its filament's ``pa_advance``,
+# ``pa_offset`` and ``pa_velocity`` extras, when a lane loads, runout-reloads
+# onto another bay, or is found loaded after Klipper restarted. It never stores the link (the host owns it, C4 §1) and never
 # raises out of ``on_status``.
 
 import logging
@@ -41,6 +42,12 @@ class ActiveSpool(object):
     def active(self):
         """The spool id last set on Moonraker; ``None`` means cleared."""
         return None if self._active is _UNSET else self._active
+
+    def host_restarted(self):
+        """Klipper restarted and set its pressure advance back from its
+        config, so a lane the next status finds loaded counts as a load
+        again and gets its spool's PA (C4 §7.2)."""
+        self._lanes = {}
 
     async def on_status(self, status, extruder=None):
         """One pass over an ``oams_manager`` v2 status dict (C2, C4 §7.2)."""
@@ -135,9 +142,10 @@ class ActiveSpool(object):
         except SpoolmanError as error:
             _LOGGER.info("active spool: PA skipped, Spoolman error: %s", error)
             return
-        value = ops.decode_extra((spool or {}).get("extra", {}).get("flow_k"))
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        params = ops.pa_params(spool)
+        if not params:
             return
         await self._run_gcode(
-            "SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=%.4f"
-            % (lane_extruder, value))
+            "SET_PRESSURE_ADVANCE EXTRUDER=%s %s" % (
+                lane_extruder,
+                " ".join("%s=%.4f" % (name, value) for name, value in params)))

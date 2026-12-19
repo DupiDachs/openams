@@ -282,6 +282,10 @@ class OpenAmsSpoolman(object):
             # every bay waits for its tag to be restored (C4 §3).
             self.linker.forget_filament()
             self.linker.host_restarted()
+        if self.active is not None:
+            # Klipper's pressure advance is back at its config value: the
+            # loaded lane gets its spool's PA again (C4 §7.2).
+            self.active.host_restarted()
         self._schedule_pass()
 
     def _log_no_oams(self, error):

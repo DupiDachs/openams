@@ -91,6 +91,66 @@ class TestActiveSpool(unittest.TestCase):
             rec.gcode,
             ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0210"])
 
+    def filament_pa_spool(self, flow_k=None, **extras):
+        """One spool whose filament carries ``extras`` (pa_advance, ...)."""
+        async def make():
+            vendor = await self.api.request("POST", "/v1/vendor",
+                                            body={"name": "V"})
+            filament = await self.api.request(
+                "POST", "/v1/filament",
+                body={"name": "F", "vendor_id": vendor["id"],
+                      "material": "PET"})
+            await self.api.request(
+                "PATCH", "/v1/filament/%d" % filament["id"],
+                body={"extra": dict((key, ops.encode_extra(value))
+                                    for key, value in extras.items())})
+            body = {"filament_id": filament["id"]}
+            if flow_k is not None:
+                body["extra"] = {"flow_k": ops.encode_extra(flow_k)}
+            spool = await self.api.request("POST", "/v1/spool", body=body)
+            return spool["id"]
+        return run(make())
+
+    def test_load_applies_the_filament_nonlinear_pa(self):
+        sid = self.filament_pa_spool(pa_advance=0.0055, pa_offset=0.081,
+                                     pa_velocity=1.0)
+        bays = {"oams1": {"bays": [bay(0, sid)]}}
+        rec = Recorder()
+        active = ActiveSpool(self.api, rec.run_gcode, rec.set_active)
+        run(active.on_status(status({"fps1": lane("LOADED", [3, 0])}, bays=bays)))
+        self.assertEqual(
+            rec.gcode,
+            ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0055 "
+             "OFFSET=0.0810 VELOCITY=1.0000"])
+
+    def test_spool_flow_k_overrides_the_filament_advance(self):
+        sid = self.filament_pa_spool(0.02, pa_advance=0.0055, pa_offset=0.081,
+                                     pa_velocity=1.0)
+        bays = {"oams1": {"bays": [bay(0, sid)]}}
+        rec = Recorder()
+        active = ActiveSpool(self.api, rec.run_gcode, rec.set_active)
+        run(active.on_status(status({"fps1": lane("LOADED", [3, 0])}, bays=bays)))
+        self.assertEqual(
+            rec.gcode,
+            ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0200 "
+             "OFFSET=0.0810 VELOCITY=1.0000"])
+
+    def test_a_klipper_restart_applies_pa_again(self):
+        sid = self.filament_pa_spool(pa_advance=0.0055, pa_offset=0.081,
+                                     pa_velocity=1.0)
+        bays = {"oams1": {"bays": [bay(0, sid)]}}
+        rec = Recorder()
+        active = ActiveSpool(self.api, rec.run_gcode, rec.set_active)
+        loaded = status({"fps1": lane("LOADED", [3, 0])}, bays=bays)
+        run(active.on_status(loaded))
+        run(active.on_status(loaded))
+        self.assertEqual(len(rec.gcode), 1)
+        active.host_restarted()
+        run(active.on_status(loaded))
+        self.assertEqual(len(rec.gcode), 2)
+        self.assertEqual(rec.gcode[0], rec.gcode[1])
+        self.assertEqual(rec.active, [sid])
+
     def test_a_failed_set_is_retried_on_the_next_status(self):
         ids = self.spools(None)
         bays = {"oams1": {"bays": [bay(0, ids[0])]}}

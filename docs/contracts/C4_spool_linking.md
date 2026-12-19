@@ -407,6 +407,9 @@ actual keys achieve.
 | `lot_nr` (built-in) | spool | string | the tag's manufacturing date, normalized by **AFC_RFID's normalizer** (RESOLVED, C4 6): handles `YYYYMMDD` and ISO dates, passes anything else through (`afc:AFC_U1_rfid.py:976-992`). The Bambu `production` string (`src/bambu_lab_tag_processor.py:86`, e.g. `"230115"`) is 6-digit `YYMMDD`; the normalizer's `YYYYMMDD` path does not match it as-is, so the component front-pads the century (`20` + the 6 digits) before normalizing | on create | `afc:AFC_RFID.py:316-348`, `afc:AFC_U1_rfid.py:976-992` |
 | `initial_weight`, `remaining_weight` (built-in) | spool | number, g | `tag.bambu.weight_g`; a new spool starts full | on create | AFC_RFID ignores the tag weight and writes 1000 g (`afc:AFC_RFID.py:1346`, `:1525-1526`); this design uses the tag's actual weight since OpenAMS decodes it |
 | `flow_k` (extra) | **spool** | float | AFC_RFID's per-spool calibrated flow/PA constant | never written by the component; read to apply PA (§7.2) | AFC_RFID's actual key and level (`afc:AFC_RFID.py:232`, `:359-390`). **Was filament extra `pressure_advance` in the earlier draft; corrected — PA is a per-spool value here, following AFC_RFID exactly, not a per-filament one** |
+| `pa_advance` (extra) | filament | float | the filament's pressure advance, sent as `ADVANCE=`; a spool's own `flow_k` wins over it | never written by the component; set by the user; read to apply PA (§7.2) | none (new) |
+| `pa_offset` (extra) | filament | float | Kalico's nonlinear PA offset, sent as `OFFSET=` | never written by the component; set by the user; read to apply PA (§7.2) | none (new; Kalico `nonlinear_offset`) |
+| `pa_velocity` (extra) | filament | float | Kalico's PA linearization velocity, sent as `VELOCITY=` | never written by the component; set by the user; read to apply PA (§7.2) | none (new; Kalico `linearization_velocity`) |
 | `drying_temp` (extra) | filament | integer | °C, `tag.bambu.drying_temp_c` | on create | none (new; AFC_RFID has no drying-preset extra) |
 | `drying_time` (extra) | filament | integer | hours, `tag.bambu.drying_time_h` | on create | none (new) |
 | `filament_code` (extra) | filament | text | the manufacturer's filament code, for example a Bambu filament code such as `GFB60`: what a unit that stores a per-bay setting is given as `code` (§7.5). Up to 6 printable ASCII characters are used; anything else is ignored | never written by the component; set by the user | none (new) |
@@ -569,9 +572,17 @@ call; Moonraker has no separate clear, `None` clears). Moonraker then emits
 | a lane's `op` leaves `LOADED` for `UNLOADED` | `None` |
 | the loaded bay's link changes | the new `spool_id` |
 
-With `settings.apply_pa_on_load`, on the first two events: when the linked
-spool's `flow_k` extra is set, run `SET_PRESSURE_ADVANCE
-EXTRUDER=<lanes_by_fps.<l>.extruder> ADVANCE=<value>` (ARCHITECTURE §6.3 step 4;
+With `settings.apply_pa_on_load`, on the first two events, and when the
+first status after Klipper restarted finds the lane loaded (Klipper set its
+pressure advance back from its config): run `SET_PRESSURE_ADVANCE
+EXTRUDER=<lanes_by_fps.<l>.extruder>` with `ADVANCE=` the linked spool's
+`flow_k` extra, else its filament's `pa_advance` extra, and `OFFSET=` and
+`VELOCITY=` its filament's `pa_offset` and `pa_velocity` extras, each only
+when set to a number that is not negative; with none of them set, nothing
+runs. OFFSET and VELOCITY are Kalico's nonlinear models
+(`pressure_advance_model: tanh` or `recipr`); a printer on the linear model
+ignores them. A filament that names OFFSET should name VELOCITY too, or
+Kalico keeps the velocity it had (ARCHITECTURE §6.3 step 4;
 **RESOLVED, C4 1/2: `flow_k` is a spool extra, read per the currently-linked
 spool, not a filament-level `pressure_advance`**).
 
