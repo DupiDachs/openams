@@ -60,7 +60,9 @@ GENERIC_VENDOR = "Generic"
 # The extra fields the component requires, C4 §5.2: (key, display name, type).
 SPOOL_FIELDS = (("card_uids", "Card UIDs", "text"),
                 ("tray_uid", "Tray UID", "text"),
-                ("flow_k", "Flow K", "float"))
+                ("flow_k", "Flow K", "float"),
+                ("pa_offset", "PA nonlinear offset", "float"),
+                ("pa_velocity", "PA linearization velocity", "float"))
 FILAMENT_FIELDS = (("drying_temp", "Drying temperature", "integer"),
                    ("drying_time", "Drying time", "integer"),
                    ("variant", "Variant", "text"),
@@ -69,12 +71,15 @@ FILAMENT_FIELDS = (("drying_temp", "Drying temperature", "integer"),
                    ("pa_advance", "Pressure advance", "float"),
                    ("pa_offset", "PA nonlinear offset", "float"),
                    ("pa_velocity", "PA linearization velocity", "float"))
-# The filament extras that carry its pressure advance (C4 §7.2): the
-# linear value, and Kalico's nonlinear offset and linearization velocity,
-# sent as SET_PRESSURE_ADVANCE ADVANCE=, OFFSET= and VELOCITY=. Set by the
-# user; never written by the component.
-PA_FIELDS = (("pa_advance", "ADVANCE"), ("pa_offset", "OFFSET"),
-             ("pa_velocity", "VELOCITY"))
+# The extras that carry pressure advance (C4 §7.2), as (filament key, spool
+# key, SET_PRESSURE_ADVANCE parameter): the linear value, and Kalico's
+# nonlinear offset and linearization velocity. The filament holds the
+# values for all its spools; a spool's own value overrides its filament's,
+# parameter by parameter. On the spool the linear value is ``flow_k``. Set
+# by the user; never written by the component.
+PA_FIELDS = (("pa_advance", "flow_k", "ADVANCE"),
+             ("pa_offset", "pa_offset", "OFFSET"),
+             ("pa_velocity", "pa_velocity", "VELOCITY"))
 # The filament extra naming the manufacturer's filament code (for example a
 # Bambu filament code such as "GFB60"), which a unit that stores a per-bay
 # filament setting is given (C4 §7.5). Set by the user; never written by the
@@ -892,20 +897,19 @@ def pa_params(spool):
     """The SET_PRESSURE_ADVANCE parameters for a spool (C4 §7.2), in order,
     as ``[(name, value), ...]``; empty when there is nothing to apply.
 
-    ADVANCE is the spool's ``flow_k`` when it has one, else its filament's
-    ``pa_advance``. OFFSET and VELOCITY are the filament's ``pa_offset`` and
-    ``pa_velocity``, each only when set: a printer without Kalico's
-    nonlinear models takes ADVANCE alone.
+    Each parameter is the spool's own extra when it has one, else its
+    filament's: ADVANCE from ``flow_k``, else ``pa_advance``; OFFSET and
+    VELOCITY from ``pa_offset`` and ``pa_velocity``. Each is sent only when
+    set: a printer without Kalico's nonlinear models takes ADVANCE alone.
     """
     spool = spool or {}
-    extra = (spool.get("filament") or {}).get("extra") or {}
+    own = spool.get("extra") or {}
+    shared = (spool.get("filament") or {}).get("extra") or {}
     params = []
-    for key, name in PA_FIELDS:
-        value = _pa_number(decode_extra(extra.get(key)))
-        if name == "ADVANCE":
-            own = _pa_number(flow_k_of(spool))
-            if own is not None:
-                value = own
+    for filament_key, spool_key, name in PA_FIELDS:
+        value = _pa_number(decode_extra(own.get(spool_key)))
+        if value is None:
+            value = _pa_number(decode_extra(shared.get(filament_key)))
         if value is not None:
             params.append((name, value))
     return params

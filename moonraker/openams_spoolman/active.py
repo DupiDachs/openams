@@ -4,8 +4,9 @@
 # host's lane status (C2) and keeps Moonraker's active spool on the bay the
 # followed lane is loaded from, by calling ``set_active_spool`` in process. With
 # ``settings.apply_pa_on_load`` it also runs ``SET_PRESSURE_ADVANCE`` from the
-# linked spool's ``flow_k`` extra, or its filament's ``pa_advance``,
-# ``pa_offset`` and ``pa_velocity`` extras, when a lane loads, runout-reloads
+# pressure advance extras (``flow_k``/``pa_advance``, ``pa_offset``,
+# ``pa_velocity``; the spool's own, else its filament's, see
+# ``ops.pa_params``), when a lane loads, runout-reloads
 # onto another bay, or is found loaded after Klipper restarted. It never stores the link (the host owns it, C4 §1) and never
 # raises out of ``on_status``.
 
