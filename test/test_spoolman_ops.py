@@ -69,99 +69,81 @@ class ExtraCodingTest(unittest.TestCase):
 
 class PaParamsTest(unittest.TestCase):
     @staticmethod
-    def spool(flow_k=None, own=None, **filament):
-        extra = dict((key, ops.encode_extra(value))
-                     for key, value in (own or {}).items())
-        if flow_k is not None:
-            extra["flow_k"] = ops.encode_extra(flow_k)
-        return {"extra": extra, "filament": {"extra": dict(
-            (key, ops.encode_extra(value)) for key, value in filament.items())}}
+    def spool(**extra):
+        return {"extra": dict((key, ops.encode_extra(value))
+                              for key, value in extra.items())}
 
     def test_nothing_set_is_no_params(self):
         self.assertEqual(ops.pa_params(self.spool()), [])
         self.assertEqual(ops.pa_params(None), [])
         self.assertEqual(ops.pa_params({}), [])
 
-    def test_filament_carries_all_three(self):
+    def test_spool_carries_all_three(self):
         self.assertEqual(
-            ops.pa_params(self.spool(pa_advance=0.0055, pa_offset=0.081,
+            ops.pa_params(self.spool(flow_k=0.0055, pa_offset=0.081,
                                      pa_velocity=1.0)),
             [("ADVANCE", 0.0055), ("OFFSET", 0.081), ("VELOCITY", 1.0)])
-
-    def test_spool_flow_k_wins_over_filament_advance(self):
-        self.assertEqual(
-            ops.pa_params(self.spool(0.02, pa_advance=0.0055, pa_offset=0.081,
-                                     pa_velocity=1.0)),
-            [("ADVANCE", 0.02), ("OFFSET", 0.081), ("VELOCITY", 1.0)])
-
-    def test_spool_values_override_filament_per_parameter(self):
-        self.assertEqual(
-            ops.pa_params(self.spool(own={"pa_offset": 0.06},
-                                     pa_advance=0.0055, pa_offset=0.081,
-                                     pa_velocity=1.0)),
-            [("ADVANCE", 0.0055), ("OFFSET", 0.06), ("VELOCITY", 1.0)])
-        self.assertEqual(
-            ops.pa_params(self.spool(0.004, own={"pa_offset": 0.07,
-                                                 "pa_velocity": 2.0},
-                                     pa_advance=0.0055, pa_offset=0.081,
-                                     pa_velocity=1.0)),
-            [("ADVANCE", 0.004), ("OFFSET", 0.07), ("VELOCITY", 2.0)])
-
-    def test_spool_alone_carries_all_three(self):
-        self.assertEqual(
-            ops.pa_params(self.spool(0.0055, own={"pa_offset": 0.081,
-                                                  "pa_velocity": 1.0})),
-            [("ADVANCE", 0.0055), ("OFFSET", 0.081), ("VELOCITY", 1.0)])
-
-    def test_unusable_spool_value_falls_back_to_filament(self):
-        for bad in (-0.1, True, "x", float("nan")):
-            self.assertEqual(
-                ops.pa_params(self.spool(own={"pa_offset": bad},
-                                         pa_offset=0.081)),
-                [("OFFSET", 0.081)], bad)
 
     def test_flow_k_alone_is_advance_alone(self):
-        self.assertEqual(ops.pa_params(self.spool(0.03)), [("ADVANCE", 0.03)])
+        self.assertEqual(ops.pa_params(self.spool(flow_k=0.03)),
+                         [("ADVANCE", 0.03)])
+
+    def test_filament_extras_are_not_read(self):
+        spool = self.spool(flow_k=0.02)
+        spool["filament"] = {"extra": {"pa_offset": ops.encode_extra(0.081),
+                                       "pa_velocity": ops.encode_extra(1.0)}}
+        self.assertEqual(ops.pa_params(spool), [("ADVANCE", 0.02)])
 
     def test_unusable_values_are_left_out(self):
         for bad in (-0.1, True, "x", float("nan")):
             self.assertEqual(
-                ops.pa_params(self.spool(pa_advance=bad, pa_offset=0.05)),
+                ops.pa_params(self.spool(flow_k=bad, pa_offset=0.05)),
                 [("OFFSET", 0.05)], bad)
-        self.assertEqual(ops.pa_params(self.spool(-1, pa_advance=0.01)),
-                         [("ADVANCE", 0.01)])
 
     def test_bare_strings_from_a_ui_are_read(self):
-        spool = {"extra": {}, "filament": {"extra": {
-            "pa_advance": "0.0055", "pa_offset": "0.081", "pa_velocity": "1"}}}
+        spool = {"extra": {
+            "flow_k": "0.0055", "pa_offset": "0.081", "pa_velocity": "1"}}
         self.assertEqual(ops.pa_params(spool),
                          [("ADVANCE", 0.0055), ("OFFSET", 0.081),
                           ("VELOCITY", 1)])
 
 
+class NonlinearPaExtrudersTest(unittest.TestCase):
+    def test_reads_the_model_per_extruder(self):
+        settings = {
+            "extruder": {"pressure_advance_model": "recipr"},
+            "extruder1": {"pressure_advance_model": "linear"},
+            "extruder2": {"pressure_advance_model": "TANH"},
+            "extruder_stepper belt": {},
+            "printer": {"pressure_advance_model": "recipr"}}
+        self.assertEqual(ops.nonlinear_pa_extruders(settings),
+                         {"extruder", "extruder2"})
+
+    def test_stock_klipper_and_nothing_are_linear(self):
+        self.assertEqual(ops.nonlinear_pa_extruders(
+            {"extruder": {"pressure_advance": 0.04}}), set())
+        self.assertEqual(ops.nonlinear_pa_extruders(None), set())
+        self.assertEqual(ops.nonlinear_pa_extruders({}), set())
+
+
 class EnsureFieldsTest(unittest.TestCase):
-    def test_creates_the_thirteen_fields_then_is_idempotent(self):
+    def test_creates_the_ten_fields_then_is_idempotent(self):
         fake = A.FakeSpoolman()
         created = run(ops.ensure_fields(fake))
-        self.assertEqual(sorted(created),
-                         sorted(["card_uids", "tray_uid", "flow_k",
-                                 "pa_offset", "pa_velocity",
-                                 "drying_temp", "drying_time", "variant",
-                                 "filament_code", "orca_filament_id",
-                                 "pa_advance", "pa_offset", "pa_velocity"]))
+        self.assertEqual(set(created), {"card_uids", "tray_uid", "flow_k",
+                                        "pa_offset", "pa_velocity",
+                                        "drying_temp", "drying_time", "variant",
+                                        "filament_code", "orca_filament_id"})
         self.assertEqual(run(ops.ensure_fields(fake)), [])
         self.assertEqual({f["key"] for f in fake.fields["spool"]},
                          {"card_uids", "tray_uid", "flow_k", "pa_offset",
                           "pa_velocity"})
         self.assertEqual({f["key"] for f in fake.fields["filament"]},
                          {"drying_temp", "drying_time", "variant",
-                          "filament_code", "orca_filament_id", "pa_advance",
-                          "pa_offset", "pa_velocity"})
+                          "filament_code", "orca_filament_id"})
         types = {f["key"]: f["field_type"] for f in fake.fields["filament"]}
         self.assertEqual(types["filament_code"], "text")
         self.assertEqual(types["orca_filament_id"], "text")
-        for key in ("pa_advance", "pa_offset", "pa_velocity"):
-            self.assertEqual(types[key], "float")
         types = {f["key"]: f["field_type"] for f in fake.fields["spool"]}
         for key in ("flow_k", "pa_offset", "pa_velocity"):
             self.assertEqual(types[key], "float")

@@ -9,6 +9,7 @@ the S2c1 gate.
 import asyncio
 import os
 import sys
+import logging
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -91,8 +92,8 @@ class TestActiveSpool(unittest.TestCase):
             rec.gcode,
             ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0210"])
 
-    def filament_pa_spool(self, flow_k=None, **extras):
-        """One spool whose filament carries ``extras`` (pa_advance, ...)."""
+    def pa_spool(self, **extras):
+        """One spool carrying the PA ``extras`` (flow_k, pa_offset, ...)."""
         async def make():
             vendor = await self.api.request("POST", "/v1/vendor",
                                             body={"name": "V"})
@@ -100,47 +101,71 @@ class TestActiveSpool(unittest.TestCase):
                 "POST", "/v1/filament",
                 body={"name": "F", "vendor_id": vendor["id"],
                       "material": "PET"})
-            await self.api.request(
-                "PATCH", "/v1/filament/%d" % filament["id"],
-                body={"extra": dict((key, ops.encode_extra(value))
+            spool = await self.api.request(
+                "POST", "/v1/spool",
+                body={"filament_id": filament["id"],
+                      "extra": dict((key, ops.encode_extra(value))
                                     for key, value in extras.items())})
-            body = {"filament_id": filament["id"]}
-            if flow_k is not None:
-                body["extra"] = {"flow_k": ops.encode_extra(flow_k)}
-            spool = await self.api.request("POST", "/v1/spool", body=body)
             return spool["id"]
         return run(make())
 
-    def test_load_applies_the_filament_nonlinear_pa(self):
-        sid = self.filament_pa_spool(pa_advance=0.0055, pa_offset=0.081,
-                                     pa_velocity=1.0)
+    def test_load_applies_the_spool_nonlinear_pa(self):
+        sid = self.pa_spool(flow_k=0.0055, pa_offset=0.081, pa_velocity=1.0)
         bays = {"oams1": {"bays": [bay(0, sid)]}}
         rec = Recorder()
         active = ActiveSpool(self.api, rec.run_gcode, rec.set_active)
+        active.set_nonlinear_extruders({"extruder"})
         run(active.on_status(status({"fps1": lane("LOADED", [3, 0])}, bays=bays)))
         self.assertEqual(
             rec.gcode,
             ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0055 "
              "OFFSET=0.0810 VELOCITY=1.0000"])
 
-    def test_spool_flow_k_overrides_the_filament_advance(self):
-        sid = self.filament_pa_spool(0.02, pa_advance=0.0055, pa_offset=0.081,
-                                     pa_velocity=1.0)
+    def test_a_linear_extruder_gets_advance_alone_and_a_warning(self):
+        sid = self.pa_spool(flow_k=0.0055, pa_offset=0.081, pa_velocity=1.0)
         bays = {"oams1": {"bays": [bay(0, sid)]}}
         rec = Recorder()
         active = ActiveSpool(self.api, rec.run_gcode, rec.set_active)
-        run(active.on_status(status({"fps1": lane("LOADED", [3, 0])}, bays=bays)))
+        with self.assertLogs("openams_spoolman.active", "WARNING") as logs:
+            run(active.on_status(status({"fps1": lane("LOADED", [3, 0])},
+                                        bays=bays)))
         self.assertEqual(
-            rec.gcode,
-            ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0200 "
-             "OFFSET=0.0810 VELOCITY=1.0000"])
+            rec.gcode, ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0055"])
+        self.assertIn("OFFSET=0.0810 VELOCITY=1.0000", logs.output[0])
+        self.assertIn("extruder", logs.output[0])
+
+    def test_zero_offset_and_velocity_on_a_linear_extruder_do_not_warn(self):
+        sid = self.pa_spool(flow_k=0.011, pa_offset=0, pa_velocity=0)
+        bays = {"oams1": {"bays": [bay(0, sid)]}}
+        rec = Recorder()
+        active = ActiveSpool(self.api, rec.run_gcode, rec.set_active)
+        with self.assertLogs("openams_spoolman.active", "DEBUG") as logs:
+            logging.getLogger("openams_spoolman.active").debug("marker")
+            run(active.on_status(status({"fps1": lane("LOADED", [3, 0])},
+                                        bays=bays)))
+        self.assertEqual([line for line in logs.output
+                          if line.startswith("WARNING")], [])
+        self.assertEqual(
+            rec.gcode, ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0110"])
+
+    def test_nonlinear_on_another_extruder_does_not_count(self):
+        sid = self.pa_spool(flow_k=0.0055, pa_offset=0.081, pa_velocity=1.0)
+        bays = {"oams1": {"bays": [bay(0, sid)]}}
+        rec = Recorder()
+        active = ActiveSpool(self.api, rec.run_gcode, rec.set_active)
+        active.set_nonlinear_extruders({"extruder1"})
+        with self.assertLogs("openams_spoolman.active", "WARNING"):
+            run(active.on_status(status({"fps1": lane("LOADED", [3, 0])},
+                                        bays=bays)))
+        self.assertEqual(
+            rec.gcode, ["SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.0055"])
 
     def test_a_klipper_restart_applies_pa_again(self):
-        sid = self.filament_pa_spool(pa_advance=0.0055, pa_offset=0.081,
-                                     pa_velocity=1.0)
+        sid = self.pa_spool(flow_k=0.0055, pa_offset=0.081, pa_velocity=1.0)
         bays = {"oams1": {"bays": [bay(0, sid)]}}
         rec = Recorder()
         active = ActiveSpool(self.api, rec.run_gcode, rec.set_active)
+        active.set_nonlinear_extruders({"extruder"})
         loaded = status({"fps1": lane("LOADED", [3, 0])}, bays=bays)
         run(active.on_status(loaded))
         run(active.on_status(loaded))

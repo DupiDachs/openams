@@ -4,11 +4,12 @@
 # host's lane status (C2) and keeps Moonraker's active spool on the bay the
 # followed lane is loaded from, by calling ``set_active_spool`` in process. With
 # ``settings.apply_pa_on_load`` it also runs ``SET_PRESSURE_ADVANCE`` from the
-# pressure advance extras (``flow_k``/``pa_advance``, ``pa_offset``,
-# ``pa_velocity``; the spool's own, else its filament's, see
-# ``ops.pa_params``), when a lane loads, runout-reloads
-# onto another bay, or is found loaded after Klipper restarted. It never stores the link (the host owns it, C4 §1) and never
-# raises out of ``on_status``.
+# linked spool's ``flow_k``, ``pa_offset`` and ``pa_velocity`` extras when a
+# lane loads, runout-reloads onto another bay, or is found loaded after
+# Klipper restarted. OFFSET and VELOCITY go only to an extruder whose config
+# names a nonlinear model (Kalico); any other gets ADVANCE alone, with a
+# warning when the spool names a nonzero offset or velocity. It never stores
+# the link (the host owns it, C4 §1) and never raises out of ``on_status``.
 
 import logging
 
@@ -38,11 +39,19 @@ class ActiveSpool(object):
         self._active = _UNSET if seed is None else seed
         self._seeded = seed is not None
         self._lanes = {}        # lane name -> {"op", "unit"} of the last status
+        # Extruders whose config names a nonlinear PA model; until Klipper
+        # reports its config, none (ADVANCE alone is safe on every model).
+        self._nonlinear = set()
 
     @property
     def active(self):
         """The spool id last set on Moonraker; ``None`` means cleared."""
         return None if self._active is _UNSET else self._active
+
+    def set_nonlinear_extruders(self, extruders):
+        """The extruders whose config names a nonlinear PA model (C4 §7.2),
+        as ``ops.nonlinear_pa_extruders`` reads them from Klipper's config."""
+        self._nonlinear = set(extruders or ())
 
     def host_restarted(self):
         """Klipper restarted and set its pressure advance back from its
@@ -144,6 +153,18 @@ class ActiveSpool(object):
             _LOGGER.info("active spool: PA skipped, Spoolman error: %s", error)
             return
         params = ops.pa_params(spool)
+        if lane_extruder not in self._nonlinear:
+            dropped = [(name, value) for name, value in params
+                       if name != "ADVANCE"]
+            if any(value != 0 for _, value in dropped):
+                _LOGGER.warning(
+                    "openams_spoolman: spool %s sets %s, but %s has no "
+                    "nonlinear pressure_advance_model in its config; only "
+                    "ADVANCE is applied", spool_id,
+                    " ".join("%s=%.4f" % item for item in dropped),
+                    lane_extruder)
+            params = [(name, value) for name, value in params
+                      if name == "ADVANCE"]
         if not params:
             return
         await self._run_gcode(

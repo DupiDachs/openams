@@ -67,19 +67,13 @@ FILAMENT_FIELDS = (("drying_temp", "Drying temperature", "integer"),
                    ("drying_time", "Drying time", "integer"),
                    ("variant", "Variant", "text"),
                    ("filament_code", "Filament code", "text"),
-                   ("orca_filament_id", "Orca filament ID", "text"),
-                   ("pa_advance", "Pressure advance", "float"),
-                   ("pa_offset", "PA nonlinear offset", "float"),
-                   ("pa_velocity", "PA linearization velocity", "float"))
-# The extras that carry pressure advance (C4 §7.2), as (filament key, spool
-# key, SET_PRESSURE_ADVANCE parameter): the linear value, and Kalico's
-# nonlinear offset and linearization velocity. The filament holds the
-# values for all its spools; a spool's own value overrides its filament's,
-# parameter by parameter. On the spool the linear value is ``flow_k``. Set
-# by the user; never written by the component.
-PA_FIELDS = (("pa_advance", "flow_k", "ADVANCE"),
-             ("pa_offset", "pa_offset", "OFFSET"),
-             ("pa_velocity", "pa_velocity", "VELOCITY"))
+                   ("orca_filament_id", "Orca filament ID", "text"))
+# The spool extras that carry its pressure advance (C4 §7.2), as (key,
+# SET_PRESSURE_ADVANCE parameter): the linear value, and Kalico's nonlinear
+# offset and linearization velocity. Set by the user; never written by the
+# component.
+PA_FIELDS = (("flow_k", "ADVANCE"), ("pa_offset", "OFFSET"),
+             ("pa_velocity", "VELOCITY"))
 # The filament extra naming the manufacturer's filament code (for example a
 # Bambu filament code such as "GFB60"), which a unit that stores a per-bay
 # filament setting is given (C4 §7.5). Set by the user; never written by the
@@ -893,23 +887,35 @@ def _pa_number(value):
     return value
 
 
+def nonlinear_pa_extruders(settings):
+    """The extruders whose config names a nonlinear pressure advance model
+    (Kalico's ``pressure_advance_model: tanh`` or ``recipr``, C4 §7.2), as a
+    set of section names, from the ``configfile.settings`` Klipper reports.
+    Stock Klipper has no such option, so every extruder there is linear."""
+    found = set()
+    for section, options in (settings or {}).items():
+        if not isinstance(options, dict) or \
+                not str(section).startswith("extruder"):
+            continue
+        model = str(options.get("pressure_advance_model") or "linear")
+        if model.strip().lower() != "linear":
+            found.add(section)
+    return found
+
+
 def pa_params(spool):
     """The SET_PRESSURE_ADVANCE parameters for a spool (C4 §7.2), in order,
     as ``[(name, value), ...]``; empty when there is nothing to apply.
 
-    Each parameter is the spool's own extra when it has one, else its
-    filament's: ADVANCE from ``flow_k``, else ``pa_advance``; OFFSET and
-    VELOCITY from ``pa_offset`` and ``pa_velocity``. Each is sent only when
-    set: a printer without Kalico's nonlinear models takes ADVANCE alone.
+    ADVANCE, OFFSET and VELOCITY are the spool's ``flow_k``, ``pa_offset``
+    and ``pa_velocity`` extras, each only when set: a spool with ``flow_k``
+    alone gets ADVANCE alone, as on a printer without Kalico's nonlinear
+    models.
     """
-    spool = spool or {}
-    own = spool.get("extra") or {}
-    shared = (spool.get("filament") or {}).get("extra") or {}
+    extra = (spool or {}).get("extra") or {}
     params = []
-    for filament_key, spool_key, name in PA_FIELDS:
-        value = _pa_number(decode_extra(own.get(spool_key)))
-        if value is None:
-            value = _pa_number(decode_extra(shared.get(filament_key)))
+    for key, name in PA_FIELDS:
+        value = _pa_number(decode_extra(extra.get(key)))
         if value is not None:
             params.append((name, value))
     return params
